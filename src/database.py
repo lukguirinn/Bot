@@ -5,25 +5,35 @@ Gestiona las conexiones de usuarios de Calendi mediante SQLite.
 
 import os
 import sqlite3
+
 from pathlib import Path
+from contextlib import contextmanager
 
 
 RUTA_BASE = Path(__file__).resolve().parent.parent
+
 DATABASE_PATH = os.getenv(
     "DATABASE_PATH",
     str(RUTA_BASE / "calendi.db")
 )
 
 
+@contextmanager
 def conectar_db():
     """
-    Establece una conexión con SQLite.
+    Establece una conexión con SQLite y la cierra al finalizar.
 
     Retorno:
         sqlite3.Connection: Conexión a la base de datos.
     """
 
-    return sqlite3.connect(DATABASE_PATH)
+    conexion = sqlite3.connect(DATABASE_PATH)
+
+    try:
+        with conexion:
+            yield conexion
+    finally:
+        conexion.close()
 
 
 def inicializar_db():
@@ -56,6 +66,14 @@ def guardar_conexion(telefono: str, credenciales: str):
         None
     """
 
+    if not telefono or not telefono.isdigit():
+        raise ValueError("Número de teléfono inválido")
+
+    if not credenciales:
+        raise ValueError("Las credenciales no pueden estar vacías")
+
+    inicializar_db()
+
     with conectar_db() as conexion:
         cursor = conexion.cursor()
 
@@ -72,7 +90,7 @@ def guardar_conexion(telefono: str, credenciales: str):
 
 def obtener_conexion(telefono: str):
     """
-    Busca las credenciales de un usuario.
+    Busca las credenciales cifradas de un usuario.
 
     Parámetros:
         telefono (str): Número de WhatsApp.
@@ -80,6 +98,11 @@ def obtener_conexion(telefono: str):
     Retorno:
         str | None: Credenciales cifradas o None.
     """
+
+    if not telefono or not telefono.isdigit():
+        return None
+
+    inicializar_db()
 
     with conectar_db() as conexion:
         cursor = conexion.cursor()
@@ -108,6 +131,11 @@ def eliminar_conexion(telefono: str):
     Retorno:
         None
     """
+
+    if not telefono or not telefono.isdigit():
+        raise ValueError("Número de teléfono inválido")
+
+    inicializar_db()
 
     with conectar_db() as conexion:
         cursor = conexion.cursor()

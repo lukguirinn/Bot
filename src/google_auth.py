@@ -27,17 +27,22 @@ from src.google_calendar import obtener_credenciales
 google_bp = Blueprint("google", __name__)
 
 
+# Configuración de Google OAuth
 CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID")
 CLIENT_SECRET = os.getenv("GOOGLE_CLIENT_SECRET")
 REDIRECT_URI = os.getenv("GOOGLE_REDIRECT_URI")
+
+# Claves de seguridad
 FLASK_SECRET_KEY = os.getenv("FLASK_SECRET_KEY")
 ENCRYPTION_KEY = os.getenv("GOOGLE_TOKEN_ENCRYPTION_KEY")
 
 
+# Permitir HTTP solamente durante el desarrollo local.
 if os.getenv("FLASK_ENV") == "development":
     os.environ["OAUTHLIB_INSECURE_TRANSPORT"] = "1"
 
 
+# Permisos solicitados a Google.
 SCOPES = [
     "https://www.googleapis.com/auth/calendar.events"
 ]
@@ -47,7 +52,7 @@ def obtener_firmador():
     """
     Crea el firmador de enlaces OAuth.
 
-    Retorno:
+    Retorna:
         URLSafeTimedSerializer: Firmador de seguridad.
     """
 
@@ -61,7 +66,7 @@ def obtener_cifrador():
     """
     Crea el cifrador de credenciales.
 
-    Retorno:
+    Retorna:
         Fernet: Objeto de cifrado.
     """
 
@@ -73,12 +78,12 @@ def obtener_cifrador():
 
 def crear_enlace_conexion(telefono: str) -> str:
     """
-    Genera un enlace individual de autorización.
+    Genera un enlace individual para conectar Google Calendar.
 
     Parámetros:
         telefono (str): Número de WhatsApp del usuario.
 
-    Retorno:
+    Retorna:
         str: Enlace para iniciar OAuth.
     """
 
@@ -104,12 +109,14 @@ def crear_flujo_oauth(state=None):
     Parámetros:
         state (str): Estado de autorización.
 
-    Retorno:
+    Retorna:
         Flow: Flujo OAuth configurado.
     """
 
     if not CLIENT_ID or not CLIENT_SECRET or not REDIRECT_URI:
-        raise ValueError("Faltan las credenciales OAuth de Google")
+        raise ValueError(
+            "Faltan las credenciales OAuth de Google"
+        )
 
     configuracion = {
         "web": {
@@ -146,7 +153,7 @@ def conectar_google(token):
 
         telefono = datos["telefono"]
 
-        if not telefono.isdigit():
+        if not telefono or not telefono.isdigit():
             return "Número de WhatsApp inválido", 400
 
     except (BadSignature, SignatureExpired, KeyError, TypeError):
@@ -187,7 +194,10 @@ def oauth_callback():
             "El usuario canceló o rechazó la autorización OAuth"
         )
 
-        return "El usuario rechazó o canceló la autorización", 400
+        return (
+            "El usuario rechazó o canceló la autorización",
+            400
+        )
 
     state = request.args.get("state")
 
@@ -202,7 +212,7 @@ def oauth_callback():
 
         telefono = datos["telefono"]
 
-        if not telefono.isdigit():
+        if not telefono or not telefono.isdigit():
             return "Número de WhatsApp inválido", 400
 
         flujo = crear_flujo_oauth(state=state)
@@ -218,12 +228,15 @@ def oauth_callback():
                 "Google no devolvió un refresh token"
             )
 
+        # Convertir las credenciales a JSON.
         credenciales_json = credenciales.to_json()
 
+        # Cifrar las credenciales antes de guardarlas.
         credenciales_cifradas = obtener_cifrador().encrypt(
             credenciales_json.encode()
         ).decode()
 
+        # Guardar la conexión asociada al teléfono.
         inicializar_db()
 
         guardar_conexion(
@@ -231,7 +244,13 @@ def oauth_callback():
             credenciales_cifradas
         )
 
-        return "Google Calendar conectado correctamente con Calendi."
+        current_app.logger.info(
+            "Conexión de Google Calendar guardada correctamente"
+        )
+
+        return (
+            "Google Calendar conectado correctamente con Calendi."
+        )
 
     except (BadSignature, SignatureExpired, KeyError, TypeError, ValueError):
         current_app.logger.exception(
@@ -245,103 +264,83 @@ def oauth_callback():
             "Error inesperado durante el callback OAuth"
         )
 
-        return "No se pudo completar la conexión con Google", 500
+        return (
+            "No se pudo completar la conexión con Google",
+            500
+        )
 
 
-def desconectar_google(telefono: str) -> dict:
+def desconectar_google(telefono):
     """
-    Revoca el acceso de Google y elimina la conexión del usuario.
+    Desconecta Google Calendar del usuario.
 
     Parámetros:
         telefono (str): Número de WhatsApp del usuario.
 
-    Retorno:
-        dict: Resultado de la desconexión.
+    Retorna:
+        dict: Resultado de la desconexión y revocación.
     """
 
     if not telefono or not telefono.isdigit():
         return {
             "desconectado": False,
-            "error": "Número de WhatsApp inválido"
+            "revocacion_google": False,
+            "mensaje": "Número de teléfono inválido."
         }
 
+    revocacion_google = False
+
     try:
+        # Recuperar las credenciales del usuario.
         credenciales = obtener_credenciales(telefono)
+
+        if credenciales:
+            token = (
+                credenciales.refresh_token
+                or credenciales.token
+            )
+
+            if token:
+                respuesta = requests.post(
+                    "https://oauth2.googleapis.com/revoke",
+                    params={"token": token},
+                    headers={
+                        "Content-Type": "application/x-www-form-urlencoded"
+                    },
+                    timeout=15
+                )
+
+                revocacion_google = (
+                    respuesta.status_code == 200
+                )
+
+    except requests.RequestException:
+        current_app.logger.exception(
+            "Error al revocar las credenciales de Google"
+        )
 
     except Exception:
         current_app.logger.exception(
-            "No se pudieron recuperar las credenciales del usuario"
+            "Error al recuperar las credenciales de Google"
         )
 
-        return {
-            "desconectado": False,
-            "error": "No se pudieron recuperar las credenciales"
-        }
-
-    if not credenciales:
+    try:
+        # Eliminar la conexión de la base de datos.
         eliminar_conexion(telefono)
 
         return {
             "desconectado": True,
-            "mensaje": "El usuario ya no tenía una conexión activa"
+            "revocacion_google": revocacion_google,
+            "mensaje": "Conexión local eliminada."
         }
-
-    token = credenciales.refresh_token or credenciales.token
-
-    if not token:
-        return {
-            "desconectado": False,
-            "error": "No hay un token disponible para revocar"
-        }
-
-    try:
-        respuesta = requests.post(
-            "https://oauth2.googleapis.com/revoke",
-            data={"token": token},
-            headers={
-                "Content-Type": "application/x-www-form-urlencoded"
-            },
-            timeout=15
-        )
-
-    except requests.RequestException:
-        current_app.logger.exception(
-            "No se pudo contactar con Google para revocar el acceso"
-        )
-
-        return {
-            "desconectado": False,
-            "revocacion_google": False,
-            "error": "No se pudo contactar con Google"
-        }
-
-    if respuesta.status_code != 200:
-        current_app.logger.error(
-            "Google rechazó la revocación. Código HTTP: %s",
-            respuesta.status_code
-        )
-
-        return {
-            "desconectado": False,
-            "revocacion_google": False,
-            "error": "Google no confirmó la revocación"
-        }
-
-    try:
-        eliminar_conexion(telefono)
 
     except Exception:
         current_app.logger.exception(
-            "Google revocó el acceso, pero no se pudo eliminar la conexión local"
+            "Error al eliminar la conexión de la base de datos"
         )
 
         return {
             "desconectado": False,
-            "revocacion_google": True,
-            "error": "Revocación exitosa, pero falló la eliminación local"
+            "revocacion_google": revocacion_google,
+            "mensaje": "No se pudo eliminar la conexión local."
         }
-
-    return {
-        "desconectado": True,
-        "revocacion_google": True
-    }
